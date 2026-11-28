@@ -260,86 +260,92 @@ if submitted:
 # ------------------------------------------------------------------# ------------------------------------------------------------------
 # دمج Gemini مع منع الضغط المتكرر وإعادة المحاولة عند 503
 # ------------------------------------------------------------------
+import time
+import random
+
 st.subheader("التقرير التنفيذي (Gemini)")
 
-if "generating_report" not in st.session_state:
-    st.session_state["generating_report"] = False
+# النماذج مرتبة: الأقوى أولاً ثم الأخف (الأخف غالباً أقل ازدحاماً)
+MODEL_CANDIDATES = [
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+]
+
+
+def local_report(comparison_df, results_df, best_model_name):
+    """تقرير بديل يُبنى من الأرقام نفسها إن تعذّر Gemini."""
+    best = comparison_df.sort_values("average_rating", ascending=False).iloc[0]
+    worst = comparison_df.sort_values("critical_complaints", ascending=False).iloc[0]
+    lines = [
+        "## التقرير التنفيذي (تقرير محلي)",
+        f"- أعلى تقييم: **{best['app_name']}** بمتوسط {best['average_rating']:.2f}.",
+        f"- أعلى نسبة شكاوى حرجة: **{worst['app_name']}** بنسبة {worst['critical_complaints']:.1f}%.",
+        f"- النموذج المعتمد للتنبؤ: {best_model_name} (الأعلى Recall).",
+        "",
+        "### توصيات",
+        f"1. إعطاء أولوية لمراجعة أعطال وشكاوى {worst['app_name']} لأنها الأعلى خطورة.",
+        "2. مراقبة الكلمات المتكررة في الشكاوى الحرجة (انهيار، بطء، تسجيل دخول).",
+        "3. الرد السريع على المراجعات منخفضة التقييم وتتبّع أثر كل إصدار جديد.",
+    ]
+    return "\n".join(lines)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def generate_report_text(prompt):
+    from google import genai
+
+    client = genai.Client(api_key=GEMINI_API_KEY)
+    last_error = None
+    for model_name in MODEL_CANDIDATES:
+        for attempt in range(3):
+            try:
+                resp = client.models.generate_content(model=model_name, contents=prompt)
+                if resp.text and resp.text.strip():
+                    return resp.text, model_name
+            except Exception as e:
+                last_error = e
+                msg = str(e)
+                if "503" in msg or "UNAVAILABLE" in msg or "429" in msg:
+                    time.sleep(2 * (attempt + 1) + random.random())  # انتظار متزايد
+                    continue
+                break  # 404 أو 403...: النموذج غير صالح، جرّبي التالي
+    raise last_error if last_error else RuntimeError("empty response")
+
 
 if "report" not in st.session_state:
     st.session_state["report"] = None
 
-if st.button(
-    "Generate Report",
-    disabled=st.session_state["generating_report"],
-    key="generate_report_button"
-):
-    if not GEMINI_API_KEY:
-        st.error("مفتاح GEMINI_API_KEY غير موجود.")
-    else:
-        st.session_state["generating_report"] = True
-
+if st.button("Generate Report", key="generate_report_button"):
+    prompt = (
+        "أنت محلل منتجات. اكتب تقريراً تنفيذياً موجزاً باللغة العربية "
+        "يقارن بين التطبيقات التالية ويحدد أبرز المخاطر وتوصيات التحسين.\n\n"
+        f"جدول المقارنة:\n{comparison_df.to_string(index=False)}\n\n"
+        f"أفضل نموذج تنبؤ: {best_model_name}\n"
+        f"{results_df.to_string(index=False)}"
+    )
+    with st.spinner("جارٍ إنشاء التقرير، يرجى الانتظار..."):
         try:
-            from google import genai
-
-            client = genai.Client(api_key=GEMINI_API_KEY)
-
-            prompt = (
-                "أنت محلل منتجات. اكتب تقريراً تنفيذياً موجزاً باللغة العربية "
-                "يقارن بين التطبيقات التالية ويحدد أبرز المخاطر وتوصيات التحسين.\n\n"
-                f"جدول المقارنة:\n{comparison_df.to_string(index=False)}\n\n"
-                f"أفضل نموذج تنبؤ: {best_model_name}\n"
-                f"{results_df.to_string(index=False)}"
+            if not GEMINI_API_KEY:
+                raise ValueError("no api key")
+            text, used = generate_report_text(prompt)
+            st.session_state["report"] = text
+            st.success(f"تم إنشاء التقرير بواسطة {used}")
+        except Exception:
+            st.session_state["report"] = local_report(
+                comparison_df, results_df, best_model_name
             )
-
-            report_result = None
-
-            with st.spinner("جارٍ إنشاء التقرير، يرجى الانتظار..."):
-                for attempt in range(2):
-                    try:
-                        response = client.models.generate_content(
-                            model="gemini-3.8-flash",
-                            contents=prompt
-                        )
-
-                        report_result = response.text
-                        break
-
-                    except Exception as e:
-                        error_message = str(e)
-
-                        if ("503" in error_message or
-                                "UNAVAILABLE" in error_message):
-
-                            if attempt == 0:
-                                st.warning(
-                                    "الخدمة مشغولة مؤقتاً، "
-                                    "سنحاول مرة أخرى بعد 8 ثوانٍ."
-                                )
-                                time.sleep(8)
-                            else:
-                                raise
-                        else:
-                            raise
-
-            if report_result and report_result.strip():
-                st.session_state["report"] = report_result
-                st.success("تم إنشاء التقرير بنجاح.")
-            else:
-                st.warning("انتهى الطلب، لكن لم يصل نص التقرير.")
-
-        except Exception as e:
-            st.error(f"تعذر إنشاء التقرير: {e}")
-
-        finally:
-            st.session_state["generating_report"] = False
+            st.warning(
+                "خدمة Gemini مشغولة أو غير متاحة حالياً، "
+                "تم إنشاء تقرير محلي بديل. أعيدي المحاولة بعد قليل."
+            )
 
 report = st.session_state.get("report")
 
 if report:
     st.markdown("### التقرير التنفيذي")
     st.write(report)
-    
-
 
 # ------------------------------------------------------------------
 # تحميل التقارير والبيانات
