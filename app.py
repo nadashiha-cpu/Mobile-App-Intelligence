@@ -256,19 +256,32 @@ if submitted:
         else:
             st.success(f"Low Critical Risk: {probability:.1%}")
 
+# ------------------------------------------------------------------# ------------------------------------------------------------------
+# دمج Gemini مع منع الضغط المتكرر وإعادة المحاولة عند 503
 # ------------------------------------------------------------------
-# دمج Gemini 2.5 Flash
-# ------------------------------------------------------------------
+import time
+
 st.subheader("التقرير التنفيذي (Gemini)")
 
-if st.button("Generate Report"):
+# إنشاء حالة للزر لمنع إرسال طلبات متكررة
+if "generating_report" not in st.session_state:
+    st.session_state["generating_report"] = False
+
+if st.button(
+    "Generate Report",
+    disabled=st.session_state["generating_report"],
+    key="generate_report_button"
+):
     if not GEMINI_API_KEY:
-        st.error("مفتاح GEMINI_API_KEY غير موجود (ملف .env أو Streamlit Secrets).")
+        st.error("مفتاح GEMINI_API_KEY غير موجود.")
     else:
+        st.session_state["generating_report"] = True
+
         try:
             from google import genai
 
             client = genai.Client(api_key=GEMINI_API_KEY)
+
             prompt = (
                 "أنت محلل منتجات. اكتب تقريراً تنفيذياً موجزاً باللغة العربية يقارن بين "
                 "التطبيقات التالية ويحدد أبرز المخاطر وتوصيات التحسين.\n\n"
@@ -276,16 +289,48 @@ if st.button("Generate Report"):
                 f"أفضل نموذج تنبؤ: {best_model_name}\n"
                 f"{results_df.to_string(index=False)}"
             )
-            response = client.models.generate_content(
-                model="gemini-3.8-flash", contents=prompt
-            )
-            st.session_state["report"] = response.text
+
+            # ثلاث محاولات كحد أقصى عند أخطاء الضغط المؤقت
+            report_result = None
+
+            with st.spinner("جارٍ إنشاء التقرير التنفيذي، يرجى الانتظار..."):
+                for attempt in range(3):
+                    try:
+                        response = client.models.generate_content(
+                            model="gemini-3.8-flash",
+                            contents=prompt
+                        )
+                        report_result = response.text
+                        break
+
+                    except Exception as e:
+                        error_message = str(e)
+
+                        if "503" in error_message or "UNAVAILABLE" in error_message:
+                            if attempt < 2:
+                                wait_seconds = 5 * (attempt + 1)
+                                time.sleep(wait_seconds)
+                            else:
+                                raise
+                        else:
+                            raise
+
+            if report_result:
+                st.session_state["report"] = report_result
+                st.success("تم إنشاء التقرير بنجاح.")
+
         except Exception as e:
             st.error(f"فشل توليد التقرير: {e}")
 
+        finally:
+            st.session_state["generating_report"] = False
+
 report = st.session_state.get("report")
+
 if report:
+    st.markdown("### التقرير التنفيذي")
     st.write(report)
+
 
 # ------------------------------------------------------------------
 # تحميل التقارير والبيانات
