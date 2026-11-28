@@ -277,7 +277,7 @@ if st.button("Generate Report"):
                 f"{results_df.to_string(index=False)}"
             )
             response = client.models.generate_content(
-                model="gemini-2.5-flash", contents=prompt
+                model="gemini-3.8-flash", contents=prompt
             )
             st.session_state["report"] = response.text
         except Exception as e:
