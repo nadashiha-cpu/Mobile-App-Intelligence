@@ -1,3 +1,4 @@
+import time
 import os
 from datetime import datetime
 
@@ -259,13 +260,13 @@ if submitted:
 # ------------------------------------------------------------------# ------------------------------------------------------------------
 # دمج Gemini مع منع الضغط المتكرر وإعادة المحاولة عند 503
 # ------------------------------------------------------------------
-import time
-
 st.subheader("التقرير التنفيذي (Gemini)")
 
-# إنشاء حالة للزر لمنع إرسال طلبات متكررة
 if "generating_report" not in st.session_state:
     st.session_state["generating_report"] = False
+
+if "report" not in st.session_state:
+    st.session_state["report"] = None
 
 if st.button(
     "Generate Report",
@@ -283,44 +284,51 @@ if st.button(
             client = genai.Client(api_key=GEMINI_API_KEY)
 
             prompt = (
-                "أنت محلل منتجات. اكتب تقريراً تنفيذياً موجزاً باللغة العربية يقارن بين "
-                "التطبيقات التالية ويحدد أبرز المخاطر وتوصيات التحسين.\n\n"
+                "أنت محلل منتجات. اكتب تقريراً تنفيذياً موجزاً باللغة العربية "
+                "يقارن بين التطبيقات التالية ويحدد أبرز المخاطر وتوصيات التحسين.\n\n"
                 f"جدول المقارنة:\n{comparison_df.to_string(index=False)}\n\n"
                 f"أفضل نموذج تنبؤ: {best_model_name}\n"
                 f"{results_df.to_string(index=False)}"
             )
 
-            # ثلاث محاولات كحد أقصى عند أخطاء الضغط المؤقت
             report_result = None
 
-            with st.spinner("جارٍ إنشاء التقرير التنفيذي، يرجى الانتظار..."):
-                for attempt in range(3):
+            with st.spinner("جارٍ إنشاء التقرير، يرجى الانتظار..."):
+                for attempt in range(2):
                     try:
                         response = client.models.generate_content(
                             model="gemini-3.8-flash",
                             contents=prompt
                         )
+
                         report_result = response.text
                         break
 
                     except Exception as e:
                         error_message = str(e)
 
-                        if "503" in error_message or "UNAVAILABLE" in error_message:
-                            if attempt < 2:
-                                wait_seconds = 5 * (attempt + 1)
-                                time.sleep(wait_seconds)
+                        if ("503" in error_message or
+                                "UNAVAILABLE" in error_message):
+
+                            if attempt == 0:
+                                st.warning(
+                                    "الخدمة مشغولة مؤقتاً، "
+                                    "سنحاول مرة أخرى بعد 8 ثوانٍ."
+                                )
+                                time.sleep(8)
                             else:
                                 raise
                         else:
                             raise
 
-            if report_result:
+            if report_result and report_result.strip():
                 st.session_state["report"] = report_result
                 st.success("تم إنشاء التقرير بنجاح.")
+            else:
+                st.warning("انتهى الطلب، لكن لم يصل نص التقرير.")
 
         except Exception as e:
-            st.error(f"فشل توليد التقرير: {e}")
+            st.error(f"تعذر إنشاء التقرير: {e}")
 
         finally:
             st.session_state["generating_report"] = False
@@ -330,6 +338,7 @@ report = st.session_state.get("report")
 if report:
     st.markdown("### التقرير التنفيذي")
     st.write(report)
+    
 
 
 # ------------------------------------------------------------------
